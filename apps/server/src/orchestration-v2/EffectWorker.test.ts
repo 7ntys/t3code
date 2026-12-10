@@ -125,6 +125,7 @@ function layerExecutorFor(input: {
         detach: () => record("detach"),
         otherWorkingThreads: () => Effect.succeed([]),
         releaseUnlessBusy: () => Effect.succeed(true),
+        releaseAfterTurn: () => Effect.void,
         forgetLoadedProviderThread: () => Effect.void,
         holdForTurnStart: (_input, effect) => effect,
         subscribePromptSuggestion: () => Stream.empty,

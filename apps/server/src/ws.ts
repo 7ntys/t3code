@@ -329,7 +329,11 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
-import { isDirectRouteRequest, isTailscalePeerRequest } from "./auth/utils.ts";
+import {
+  isDirectRouteRequest,
+  isSameMachineRequest,
+  isTailscalePeerRequest,
+} from "./auth/utils.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -2050,6 +2054,8 @@ export const layerWsRpc = (
   settingsClient: ServerSettings.SettingsClient,
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
+  /** Set for a socket from this machine: a sign-in page it opens can reach this machine's loopback. */
+  sameMachineClient = false,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -3627,7 +3633,14 @@ export const layerWsRpc = (
             );
             return { outcome };
           }),
-        [WS_METHODS.providerAuthStart]: (input) => providerAuth.start(input, currentSessionId),
+        [WS_METHODS.providerAuthStart]: (input) =>
+          providerAuth.start(
+            {
+              ...input,
+              callbackMode: input.callbackMode ?? (sameMachineClient ? "server" : "client"),
+            },
+            currentSessionId,
+          ),
         [WS_METHODS.providerAuthRespond]: (input) =>
           Effect.annotateCurrentSpan({ instanceId: input.instanceId }).pipe(
             Effect.andThen(providerAuth.respond(input, currentSessionId)),
@@ -4905,6 +4918,7 @@ export const layer = Layer.unwrap(
                     ...(isTailscalePeerRequest(request) ? { tailscalePeer: true as const } : {}),
                   }
                 : undefined,
+              session.subject === "desktop-bootstrap" || isSameMachineRequest(request),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
