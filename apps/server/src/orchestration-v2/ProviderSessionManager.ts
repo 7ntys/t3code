@@ -3337,15 +3337,9 @@ export const layerWithOptions = (
             }
             return observeActivity(
               entry.runtime.providerSessionId,
-              event.type === "turn.terminal"
-                ? markIdle(
-                    entry.runtime.providerSessionId,
-                    event.providerThreadId,
-                    event.runOrdinal,
-                  )
-                : metadataOnly
-                  ? Effect.void
-                  : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
+              metadataOnly || event.type === "turn.terminal"
+                ? Effect.void
+                : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(armRetryStall),
               Effect.andThen(
@@ -3412,9 +3406,14 @@ export const layerWithOptions = (
                   }
                   yield* publishToSubscribers(entry.eventSubscribers, event);
                   yield* releaseLiveOutput;
-                  // Only once subscribers hold the terminal event, which a release would fail.
                   if (event.type === "turn.terminal") {
-                    yield* releaseAfterTurnEnded(entry.runtime.providerSessionId);
+                    // Once idle, a concurrent release can fail every subscriber.
+                    const { providerSessionId } = entry.runtime;
+                    yield* observeActivity(
+                      providerSessionId,
+                      markIdle(providerSessionId, event.providerThreadId, event.runOrdinal),
+                    );
+                    yield* releaseAfterTurnEnded(providerSessionId);
                   }
                 }),
               ),
