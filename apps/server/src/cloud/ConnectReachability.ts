@@ -575,7 +575,6 @@ const make = Effect.gen(function* () {
         };
         return isRuntimeConnectTunnel(address) ? address : null;
       }),
-      Stream.changes,
     ),
     latest: Effect.fn("ConnectReachability.latest")(function* (tunnel) {
       return Option.flatMap(yield* SubscriptionRef.get(latestRef), (latest) =>
