@@ -74,18 +74,31 @@ const SOURCE_TARGETS: Readonly<Record<BrowserImportSourceId, ExternalBrowserTarg
 
 type InstallOutcome =
   | { readonly status: "remote" | "installing" }
-  | { readonly status: "installed"; readonly directory: string }
+  | { readonly status: "installed"; readonly directory: string; readonly inApp: boolean }
   | { readonly status: "failed"; readonly message: string | null };
 
 function InstallSteps({
   target,
   directory,
+  inApp,
 }: {
   readonly target: ExternalBrowserTarget;
   readonly directory: string;
+  /** The T3 Code app on the environment's machine carries the extension, so Safari lists it. */
+  readonly inApp: boolean;
 }) {
   const gt = useGT();
   const pair = gt`Click the T3 Code icon in the browser's toolbar and pair it with this environment.`;
+  if (inApp) {
+    return (
+      <ol className="list-decimal space-y-0.5 ps-4">
+        <li>
+          {gt`Open Safari > Settings > Extensions and turn on T3 Code. If it is not listed, quit and reopen T3 Code once.`}
+        </li>
+        <li>{pair}</li>
+      </ol>
+    );
+  }
   const steps =
     target === "chromium"
       ? [
@@ -155,7 +168,11 @@ function useInstallExtension(
   return async (target) => {
     const result = await install({ environmentId, input: { target } });
     if (result._tag === "Success") {
-      return { status: "installed", directory: result.value.directory };
+      return {
+        status: "installed",
+        directory: result.value.directory,
+        inApp: result.value.inApp === true,
+      };
     }
     const error = squashAtomCommandFailure(result);
     return { status: "failed", message: error instanceof Error ? error.message : null };
@@ -216,7 +233,11 @@ export function ExternalBrowserInstallMenuView({
       {chosen === null || chosen.status === "installing" ? null : (
         <div className="order-1 min-w-0 basis-full space-y-2 text-xs text-muted-foreground">
           {chosen.status === "installed" ? (
-            <InstallSteps target={chosen.target} directory={chosen.directory} />
+            <InstallSteps
+              target={chosen.target}
+              directory={chosen.directory}
+              inApp={chosen.inApp}
+            />
           ) : chosen.status === "failed" ? (
             <p className="text-destructive-foreground">
               {chosen.message ?? gt`The extension could not be installed.`}
@@ -479,7 +500,11 @@ function LocalBrowserRow({
       {installOutcome === null || installOutcome.status === "installing" ? null : (
         <div className="min-w-0 basis-full space-y-2 text-xs text-muted-foreground">
           {installOutcome.status === "installed" ? (
-            <InstallSteps target={target} directory={installOutcome.directory} />
+            <InstallSteps
+              target={target}
+              directory={installOutcome.directory}
+              inApp={installOutcome.inApp}
+            />
           ) : installOutcome.status === "failed" ? (
             <p className="text-destructive-foreground">
               {installOutcome.message ?? gt`The extension could not be installed.`}
