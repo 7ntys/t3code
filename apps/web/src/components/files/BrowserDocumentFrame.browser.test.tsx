@@ -9,6 +9,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createRef } from "react";
+import { createPortal } from "react-dom";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -84,7 +85,9 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
-  it("searches rendered SVG text without sharing the thread query with page scripts", async () => {
+  it("finds SVG text in a pop-out without sharing the thread query with page scripts", async () => {
+    const popout = window.open("about:blank", "_blank", "popup")!;
+    using _popout = { [Symbol.dispose]: () => popout.close() };
     const html =
       injectHtmlRenderBootstrap(`<!doctype html><html><body><div style="display:none">secret</div>
       <div>Check<br><b>the build</b></div><svg><text y="30"></text></svg><script>
@@ -102,7 +105,7 @@ describe("HtmlRenderDocument", () => {
     const listener = new AbortController();
     using _listener = { [Symbol.dispose]: () => listener.abort() };
     const paints: unknown[] = [];
-    window.addEventListener(
+    popout.addEventListener(
       "message",
       (event) => {
         if (event.source === frameRef.current?.contentWindow && event.data?.paint)
@@ -110,14 +113,16 @@ describe("HtmlRenderDocument", () => {
       },
       { signal: listener.signal },
     );
-    const view = (query: string) => (
-      <RenderFindContext
-        value={{ record, query, activeRow: "chart", occurrence: 0, navigationId: 1 }}
-      >
-        <HtmlRenderDocument src={src} frameRef={frameRef} title="Chart" containScroll />
-        <HtmlRenderFind frameRef={frameRef} attachmentId="page" rowId="chart" />
-      </RenderFindContext>
-    );
+    const view = (query: string) =>
+      createPortal(
+        <RenderFindContext
+          value={{ record, query, activeRow: "chart", occurrence: 0, navigationId: 1 }}
+        >
+          <HtmlRenderDocument src={src} frameRef={frameRef} title="Chart" containScroll />
+          <HtmlRenderFind frameRef={frameRef} attachmentId="page" rowId="chart" />
+        </RenderFindContext>,
+        popout.document.body,
+      );
     await using screen = await render(view("private query"));
     await vi.waitFor(() =>
       expect(record).toHaveBeenCalledWith("page", ["Check the build", "Oriole"]),
@@ -125,7 +130,7 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(paints).toContainEqual(expect.objectContaining({ matches: [] })));
     await screen.rerender(view("oriole"));
     await vi.waitFor(() =>
-      expect(screen.container.querySelector("[data-find-position]")).not.toBeNull(),
+      expect(popout.document.querySelector("[data-find-position]")).not.toBeNull(),
     );
     expect(JSON.stringify(paints)).not.toMatch(/private query|oriole/i);
   });

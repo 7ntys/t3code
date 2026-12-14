@@ -301,7 +301,7 @@ window.addEventListener("message", event => {
     CSS.highlights?.delete("t3-find");
     CSS.highlights?.delete("t3-active");
   };
-  let runs, timer, revision = 0;
+  let runs, timer, revealed, revision = 0;
   function read() {
     runs = [];
     let run, remaining = 65536;
@@ -372,6 +372,8 @@ window.addEventListener("message", event => {
     if (inactive) CSS.highlights.set("t3-find", inactive);
     if (!active) return;
     if (inactive) CSS.highlights.set("t3-active", new Highlight(active));
+    if (revealed === data.selection) return;
+    revealed = data.selection;
     for (let p = active.startContainer.parentElement; p; p = p.parentElement) {
       if (p.scrollHeight <= p.clientHeight && p.scrollWidth <= p.clientWidth) continue;
       const box = active.getBoundingClientRect();
