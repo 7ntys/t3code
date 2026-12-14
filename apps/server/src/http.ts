@@ -16,6 +16,8 @@ import {
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
+  HTML_RENDER_FIND_PARAM,
+  HTML_RENDER_FIND_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
 } from "@t3tools/shared/htmlRender";
 import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
@@ -275,7 +277,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly file?: OpenMediaFile;
     readonly renderIntent?: "mcp-app" | "file-preview";
     readonly mcpAppDocumentProof?: string;
-    readonly forwardHtmlEscape?: boolean;
+    readonly htmlScript?: string;
   },
   rangeHeader?: string,
   ifRangeHeader?: string,
@@ -334,7 +336,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     }
   }
   if (
-    asset.forwardHtmlEscape &&
+    asset.htmlScript &&
     !asset.download &&
     headers["Content-Type"] === "text/html; charset=utf-8"
   ) {
@@ -345,7 +347,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     return HttpServerResponse.stream(
       fs
         .stream(asset.path)
-        .pipe(Stream.concat(Stream.make(new TextEncoder().encode(HTML_RENDER_ESCAPE_SCRIPT)))),
+        .pipe(Stream.concat(Stream.make(new TextEncoder().encode(asset.htmlScript)))),
       { headers },
     );
   }
@@ -764,7 +766,14 @@ export const layerAssetRoute = HttpRouter.add(
       );
     }
     return yield* assetFileResponse(
-      { ...asset, forwardHtmlEscape: url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM) },
+      {
+        ...asset,
+        ...(url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
+          ? { htmlScript: HTML_RENDER_ESCAPE_SCRIPT }
+          : url.value.searchParams.has(HTML_RENDER_FIND_PARAM) && asset.path.endsWith("-html.html")
+            ? { htmlScript: HTML_RENDER_FIND_SCRIPT }
+            : {}),
+      },
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],
       request.method === "HEAD" ? "HEAD" : "GET",
