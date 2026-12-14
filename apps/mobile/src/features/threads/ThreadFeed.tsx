@@ -4276,7 +4276,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const presentedFeed = appendGuestPendingMessages(
     appendPendingTurn(
       useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
-      { hideActivity: hidesToolActivity(props.toolCallVisibility) },
+      {
+        hideActivity: hidesToolActivity(props.toolCallVisibility),
+        dispatchingMessageId: props.dispatchingMessageId,
+      },
       m,
     ),
     guestShare,
