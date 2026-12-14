@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
@@ -1192,6 +1193,7 @@ describe("ManagedEndpointProvider", () => {
           }
           yield* Deferred.await(allStarted);
         });
+        const allocationCalls: AllocationCall[] = [];
         const baseTunnel = makeTunnelClient();
         const baseDns = makeDnsClient();
         const layer = layerProvider(
@@ -1209,6 +1211,7 @@ describe("ManagedEndpointProvider", () => {
             listRecords: (hostname) =>
               waitForAllThree.pipe(Effect.andThen(baseDns.listRecords(hostname))),
           }),
+          makeAllocations(allocationCalls),
         );
 
         const provisioned = yield* Effect.service(
@@ -1225,6 +1228,51 @@ describe("ManagedEndpointProvider", () => {
         );
         expect(provisioned.runtime.connectorToken).toBe("connector-token");
         expect(arrived).toBe(3);
+        expect(allocationCalls.filter((call) => call.operation === "recordDns")).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "checkpoints a created DNS record when provisioning is interrupted mid-flight so deprovision leaves no orphan",
+    () =>
+      Effect.gen(function* () {
+        const dnsCreated = yield* Deferred.make<void>();
+        const dnsCalls: DnsCall[] = [];
+        const allocationCalls: AllocationCall[] = [];
+        const baseTunnel = makeTunnelClient();
+        const baseDns = makeDnsClient(dnsCalls);
+        const layer = layerProvider(
+          ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
+            ...baseTunnel,
+            putConfiguration: () => Effect.never,
+          }),
+          ManagedEndpointProvider.ManagedEndpointDnsClient.of({
+            ...baseDns,
+            createRecord: (record) =>
+              baseDns
+                .createRecord(record)
+                .pipe(Effect.tap(() => Deferred.succeed(dnsCreated, undefined))),
+          }),
+          makeAllocations(allocationCalls),
+        );
+
+        const key = { userId: "user_ABC", environmentId: "env_ABC" } as const;
+        yield* Effect.gen(function* () {
+          const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+          const fiber = yield* Effect.forkChild(
+            provider.provision({
+              ...key,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+          );
+          yield* Deferred.await(dnsCreated);
+          yield* Fiber.interrupt(fiber);
+
+          expect(allocationCalls.map((call) => call.operation)).toContain("recordDns");
+
+          yield* provider.deprovision(key);
+          expect(dnsCalls.map((call) => call.operation)).toContain("deleteRecord");
+        }).pipe(Effect.provide(layer));
       }),
   );
 

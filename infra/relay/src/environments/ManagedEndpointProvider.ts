@@ -1392,6 +1392,8 @@ const make = Effect.gen(function* () {
         proxied: true,
       } as const;
 
+      let createdDnsRecordId: string | null = null;
+      let recordDnsAttempted = false;
       const provisionedTunnel = yield* allocations
         .withClaimedTunnel(
           {
@@ -1431,6 +1433,11 @@ const make = Effect.gen(function* () {
                     Effect.result,
                   ),
                 dnsResult: ensureDnsRecord(hostname, allocation.dnsRecordId, dnsRecord).pipe(
+                  Effect.tap((recordId) =>
+                    Effect.sync(() => {
+                      createdDnsRecordId = recordId;
+                    }),
+                  ),
                   Effect.mapError(
                     (cause) =>
                       new ManagedEndpointProvisioningFailed({
@@ -1474,7 +1481,8 @@ const make = Effect.gen(function* () {
               };
             }
             const dnsRecordId = dnsResult.success;
-            const dnsGeneration = yield* allocations
+            recordDnsAttempted = true;
+            const dnsGenerationResult = yield* allocations
               .recordDns({
                 userId: input.userId,
                 environmentId: input.environmentId,
@@ -1496,18 +1504,27 @@ const make = Effect.gen(function* () {
                       cause,
                     }),
                 ),
+                Effect.result,
               );
+            if (Result.isFailure(dnsGenerationResult)) {
+              return yield* Result.isFailure(configuredResult)
+                ? configuredResult.failure
+                : dnsGenerationResult.failure;
+            }
+            const dnsGeneration = dnsGenerationResult.success;
             if (dnsGeneration === null) {
-              return yield* new ManagedEndpointProvisioningFailed({
-                userId: input.userId,
-                environmentId: input.environmentId,
-                stage: "record-dns",
-                reason: "claim-lost",
-                hostname,
-                tunnelName,
-                tunnelId: tunnel.id,
-                dnsRecordId,
-              });
+              return yield* Result.isFailure(configuredResult)
+                ? configuredResult.failure
+                : new ManagedEndpointProvisioningFailed({
+                    userId: input.userId,
+                    environmentId: input.environmentId,
+                    stage: "record-dns",
+                    reason: "claim-lost",
+                    hostname,
+                    tunnelName,
+                    tunnelId: tunnel.id,
+                    dnsRecordId,
+                  });
             }
             return {
               configuredResult,
@@ -1517,16 +1534,32 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
+          // If provisioning is interrupted after ensureDnsRecord created a record, withClaimedTunnel
+          // rolls back; checkpoint the DNS record outside the transaction so deprovision cleans it up.
+          Effect.onInterrupt(() =>
+            createdDnsRecordId === null
+              ? Effect.void
+              : allocations
+                  .recordDns({
+                    userId: input.userId,
+                    environmentId: input.environmentId,
+                    dnsRecordId: createdDnsRecordId,
+                    tunnelId: tunnel.id,
+                    generation: tunnelGeneration,
+                  })
+                  .pipe(Effect.ignore),
+          ),
           Effect.catchTags({
             ManagedEndpointAllocationPersistenceError: (cause) =>
               Effect.fail(
                 new ManagedEndpointProvisioningFailed({
                   userId: input.userId,
                   environmentId: input.environmentId,
-                  stage: "configure-tunnel",
+                  stage: recordDnsAttempted ? "record-dns" : "configure-tunnel",
                   hostname,
                   tunnelName,
                   tunnelId: tunnel.id,
+                  ...(createdDnsRecordId === null ? {} : { dnsRecordId: createdDnsRecordId }),
                   cause,
                 }),
               ),
