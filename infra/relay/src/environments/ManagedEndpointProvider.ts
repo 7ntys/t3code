@@ -5,6 +5,7 @@ import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -507,6 +508,7 @@ const CLOUDFLARE_PAUSE_REFRESH_MILLIS = 5_000;
 const makeCloudflareApiGate = (alchemyRuntimeContext: Alchemy.BaseRuntimeContext) => {
   let pausedUntilMillis = 0;
   let checkedAtMillis = Number.NEGATIVE_INFINITY;
+  let pendingRefresh: Deferred.Deferred<void> | null = null;
   return (pause: CloudflareApiPause.CloudflareApiPause["Service"]) => {
     const recordRateLimit = Effect.fn("relay.cloudflare_api_pause.rate_limited")(function* (
       cause: unknown,
@@ -523,11 +525,30 @@ const makeCloudflareApiGate = (alchemyRuntimeContext: Alchemy.BaseRuntimeContext
     ): Effect.Effect<A, E | CloudflareApiPaused | Cause.TimeoutError> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        if (now >= pausedUntilMillis && now - checkedAtMillis >= CLOUDFLARE_PAUSE_REFRESH_MILLIS) {
+        if (pendingRefresh !== null) {
+          yield* Deferred.await(pendingRefresh);
+        } else if (
+          now >= pausedUntilMillis &&
+          now - checkedAtMillis >= CLOUDFLARE_PAUSE_REFRESH_MILLIS
+        ) {
           checkedAtMillis = now;
+          const refresh = yield* Deferred.make<void>();
+          pendingRefresh = refresh;
           // Read first: a 429 recorded while the read is in flight must win.
-          const shared = yield* pause.pausedUntilMillis;
-          pausedUntilMillis = Math.max(pausedUntilMillis, shared);
+          yield* pause.pausedUntilMillis.pipe(
+            Effect.tap((shared) =>
+              Effect.sync(() => {
+                pausedUntilMillis = Math.max(pausedUntilMillis, shared);
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (pendingRefresh === refresh) {
+                  pendingRefresh = null;
+                }
+              }).pipe(Effect.andThen(Deferred.succeed(refresh, undefined))),
+            ),
+          );
         }
         // A paused call never reaches Cloudflare, so it leaves no 429 behind.
         // Its own span keeps a storm visible to the rate-limit monitors.
