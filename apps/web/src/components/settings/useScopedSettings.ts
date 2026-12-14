@@ -35,6 +35,7 @@ import {
   settlePendingScopedWrites,
   type ProjectOverrideEntry,
   type ScopedSettingsPatch,
+  type ScopedWriteOptions,
   type SettingField,
 } from "./scopedSettings";
 
@@ -121,6 +122,7 @@ function useRunScopedPlan() {
         return result;
       },
       persistClientSettingsPatch,
+      settle,
     ).then(({ failedEnvironments, savedEnvironments, savedEnvironmentCount }) => {
       if (failedEnvironments.length === 0) return;
       onFailed?.();
@@ -151,10 +153,13 @@ export function useUpdateScopedSettings() {
   const { scope, environments, deviceOnly } = useSettingsScope();
   const run = useRunScopedPlan();
   /** `onFailed` runs when any target rejects or drops the patch, so a draft can fall back. */
-  return (patch: ScopedSettingsPatch, options?: { readonly onFailed?: () => void }) =>
+  return (
+    patch: ScopedSettingsPatch,
+    options?: Omit<ScopedWriteOptions, "deviceOnly"> & { readonly onFailed?: () => void },
+  ) =>
     run(
       environments,
-      (current) => planScopedSettingsPatch(scope, current, patch, { deviceOnly }),
+      (current) => planScopedSettingsPatch(scope, current, patch, { ...options, deviceOnly }),
       options?.onFailed,
     );
 }

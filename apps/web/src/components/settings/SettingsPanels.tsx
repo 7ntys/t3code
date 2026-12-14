@@ -72,7 +72,7 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
-import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
+import { useScopedModelSetting } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
@@ -2096,11 +2096,7 @@ export function ThreadsSettingsPanel() {
     settings.textGenerationModelSelection ?? null,
     DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
   );
-  const textGenerationModelDisabledReason = useScopedModelDisabledReason(
-    settings,
-    textGenerationModelInstanceEntries,
-    true,
-  );
+  const textModel = useScopedModelSetting("textGenerationModelSelection");
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
 
@@ -2344,10 +2340,12 @@ export function ThreadsSettingsPanel() {
                   model={textGenModel}
                   lockedProvider={null}
                   instanceEntries={textGenerationModelInstanceEntries}
-                  modelOptionsByInstance={textGenerationModelOptionsByInstance}
+                  modelOptionsByInstance={textModel.pickerOptions(
+                    textGenerationModelOptionsByInstance,
+                  )}
                   triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                   {...(mixedTextGenerationModel ? { triggerLabel: gt`Mixed` } : {})}
-                  getModelDisabledReason={textGenerationModelDisabledReason}
+                  getModelDisabledReason={textModel.disabledReason}
                   {...(environmentId
                     ? {
                         onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
@@ -2359,29 +2357,24 @@ export function ThreadsSettingsPanel() {
                       }
                     : {})}
                   onInstanceModelChange={(instanceId, model) => {
-                    const reason = textGenerationModelDisabledReason(instanceId, model);
-                    if (reason) {
-                      toastManager.add({
-                        type: "error",
-                        title: gt`Text generation model not saved`,
-                        description: reason,
-                      });
-                      return;
-                    }
-                    updateSettings({
-                      textGenerationModelSelection: resolveAppModelSelectionState(
-                        {
-                          ...settings,
-                          textGenerationModelSelection: pickModelSelection(
-                            textGenerationModelSelection,
-                            instanceId,
-                            model,
-                          ),
-                        },
-                        textGenerationProviders,
-                        textGenerationTargets.entries,
-                      ),
-                    });
+                    const picked = pickModelSelection(
+                      textGenerationModelSelection,
+                      instanceId,
+                      model,
+                    );
+                    // Resolving a remote-only model against the displayed machine would substitute its default.
+                    const availableHere = textGenerationModelOptionsByInstance
+                      .get(instanceId)
+                      ?.some((option) => option.slug === model && !option.isUnavailable);
+                    textModel.setModel(
+                      availableHere
+                        ? resolveAppModelSelectionState(
+                            { ...settings, textGenerationModelSelection: picked },
+                            textGenerationProviders,
+                            textGenerationTargets.entries,
+                          )
+                        : picked,
+                    );
                   }}
                 />
                 {textGenInstanceEntry ? (
@@ -2394,8 +2387,8 @@ export function ThreadsSettingsPanel() {
                     includePlanAgent={selectsPlanAgent(textGenModelOptions)}
                     triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                     onModelOptionsChange={(nextOptions) => {
-                      updateSettings({
-                        textGenerationModelSelection: resolveAppModelSelectionState(
+                      textModel.setModel(
+                        resolveAppModelSelectionState(
                           {
                             ...settings,
                             textGenerationModelSelection: createModelSelection(
@@ -2407,7 +2400,7 @@ export function ThreadsSettingsPanel() {
                           textGenerationProviders,
                           textGenerationTargets.entries,
                         ),
-                      });
+                      );
                     }}
                   />
                 ) : null}
