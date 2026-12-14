@@ -114,4 +114,166 @@ describe("EnvironmentLinks", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "loads an active link together with its managed allocation in a single joined lookup",
+    () =>
+      Effect.gen(function* () {
+        const now = "2026-06-01T00:00:00.000Z";
+        const { db, layer } = yield* makePgliteRelayDb;
+        yield* Effect.promise(() =>
+          db.insert(relayEnvironmentLinks).values([
+            {
+              userId: "user-1",
+              environmentId: "env-with-alloc",
+              environmentLabel: "With Alloc",
+              environmentPublicKey: "key-1",
+              endpointHttpBaseUrl: "https://alloc.example.test/",
+              endpointWsBaseUrl: "wss://alloc.example.test/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              revokedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: "user-1",
+              environmentId: "env-no-alloc",
+              environmentLabel: "",
+              environmentPublicKey: "key-2",
+              endpointHttpBaseUrl: "https://noalloc.example.test/",
+              endpointWsBaseUrl: "wss://noalloc.example.test/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              revokedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: "user-1",
+              environmentId: "env-revoked",
+              environmentLabel: "Revoked",
+              environmentPublicKey: "key-3",
+              endpointHttpBaseUrl: "https://revoked.example.test/",
+              endpointWsBaseUrl: "wss://revoked.example.test/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              revokedAt: now,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: "user-1",
+              environmentId: "env-released",
+              environmentLabel: "Released",
+              environmentPublicKey: "key-4",
+              endpointHttpBaseUrl: "https://released.example.test/",
+              endpointWsBaseUrl: "wss://released.example.test/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              revokedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ]),
+        );
+        yield* Effect.promise(() =>
+          db.insert(relayManagedEndpointAllocations).values([
+            {
+              userId: "user-1",
+              environmentId: "env-with-alloc",
+              hostname: "alloc.example.test",
+              tunnelId: "tunnel-1",
+              tunnelName: "t3-tunnel-1",
+              dnsRecordId: "dns-1",
+              readyAt: now,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              generation: 2,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              // Same environmentId under a different user must never join to user-1's link.
+              userId: "user-2",
+              environmentId: "env-no-alloc",
+              hostname: "other-user.example.test",
+              tunnelId: "tunnel-other",
+              tunnelName: "t3-tunnel-other",
+              dnsRecordId: "dns-other",
+              readyAt: now,
+              generation: 1,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: "user-1",
+              environmentId: "env-released",
+              hostname: "released.example.test",
+              tunnelId: null,
+              tunnelName: "t3-tunnel-released",
+              dnsRecordId: null,
+              readyAt: null,
+              tunnelReleasedAt: now,
+              generation: 3,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              userId: "user-1",
+              environmentId: "env-revoked",
+              hostname: "revoked.example.test",
+              tunnelName: "t3-tunnel-revoked",
+              createdAt: now,
+              updatedAt: now,
+            },
+          ]),
+        );
+        const links = yield* Effect.service(EnvironmentLinks.EnvironmentLinks).pipe(
+          Effect.provide(EnvironmentLinks.layer.pipe(Layer.provide(layer))),
+        );
+
+        const withAlloc = yield* links.getForUserWithAllocation!({
+          userId: "user-1",
+          environmentId: "env-with-alloc",
+        });
+        expect(withAlloc.link).toMatchObject({
+          environmentId: "env-with-alloc",
+          label: "With Alloc",
+          environmentPublicKey: "key-1",
+        });
+        expect(withAlloc.allocation).toMatchObject({
+          hostname: "alloc.example.test",
+          tunnelId: "tunnel-1",
+          dnsRecordId: "dns-1",
+          generation: 2,
+        });
+
+        const withoutAlloc = yield* links.getForUserWithAllocation!({
+          userId: "user-1",
+          environmentId: "env-no-alloc",
+        });
+        expect(withoutAlloc.link).toMatchObject({
+          environmentId: "env-no-alloc",
+          label: "env-no-alloc",
+        });
+        expect(withoutAlloc.allocation).toBeNull();
+
+        const released = yield* links.getForUserWithAllocation!({
+          userId: "user-1",
+          environmentId: "env-released",
+        });
+        expect(released.link).toMatchObject({
+          environmentId: "env-released",
+          label: "Released",
+        });
+        expect(released.allocation).toMatchObject({
+          hostname: "released.example.test",
+          tunnelId: null,
+          tunnelReleasedAt: now,
+          generation: 3,
+        });
+
+        const revoked = yield* links.getForUserWithAllocation!({
+          userId: "user-1",
+          environmentId: "env-revoked",
+        });
+        expect(revoked).toEqual({ link: null, allocation: null });
+      }),
+  );
 });

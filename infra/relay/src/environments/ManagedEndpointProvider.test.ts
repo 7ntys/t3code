@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -1177,4 +1178,100 @@ describe("ManagedEndpointProvider", () => {
       ]);
     }).pipe(Effect.provide(layerProvider(makeTunnelClient(tunnelCalls))));
   });
+
+  it.effect(
+    "runs putConfiguration, ensureDnsRecord, and getToken concurrently inside one claim",
+    () =>
+      Effect.gen(function* () {
+        const allStarted = yield* Deferred.make<void>();
+        let arrived = 0;
+        const waitForAllThree = Effect.gen(function* () {
+          arrived += 1;
+          if (arrived === 3) {
+            yield* Deferred.succeed(allStarted, undefined);
+          }
+          yield* Deferred.await(allStarted);
+        });
+        const baseTunnel = makeTunnelClient();
+        const baseDns = makeDnsClient();
+        const layer = layerProvider(
+          ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
+            ...baseTunnel,
+            putConfiguration: (tunnelId, tunnelConfig) =>
+              waitForAllThree.pipe(
+                Effect.andThen(baseTunnel.putConfiguration(tunnelId, tunnelConfig)),
+              ),
+            getToken: (tunnelId) =>
+              waitForAllThree.pipe(Effect.andThen(baseTunnel.getToken(tunnelId))),
+          }),
+          ManagedEndpointProvider.ManagedEndpointDnsClient.of({
+            ...baseDns,
+            listRecords: (hostname) =>
+              waitForAllThree.pipe(Effect.andThen(baseDns.listRecords(hostname))),
+          }),
+        );
+
+        const provisioned = yield* Effect.service(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+        ).pipe(
+          Effect.flatMap((provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_ABC",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+          ),
+          Effect.provide(layer),
+        );
+        expect(provisioned.runtime.connectorToken).toBe("connector-token");
+        expect(arrived).toBe(3);
+      }),
+  );
+
+  it.effect(
+    "checkpoints a created DNS record even when putConfiguration or getToken fails so deprovision leaves no orphan",
+    () => {
+      const dnsCalls: DnsCall[] = [];
+      const allocationCalls: AllocationCall[] = [];
+      const baseTunnel = makeTunnelClient();
+      const baseDns = makeDnsClient(dnsCalls);
+      const putConfigFailure = new ManagedEndpointProvider.ManagedEndpointTunnelClientError({
+        operation: "put-configuration",
+        tunnelId: "tunnel-id",
+        cause: "ingress failed",
+      });
+      const layer = layerProvider(
+        ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
+          ...baseTunnel,
+          putConfiguration: () => Effect.fail(putConfigFailure),
+        }),
+        baseDns,
+        makeAllocations(allocationCalls),
+      );
+
+      return Effect.gen(function* () {
+        const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+        const key = { userId: "user_ABC", environmentId: "env_ABC" } as const;
+        const result = yield* provider
+          .provision({
+            ...key,
+            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          })
+          .pipe(Effect.result);
+
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure).toMatchObject({
+            _tag: "ManagedEndpointProvisioningFailed",
+            stage: "configure-tunnel",
+            cause: putConfigFailure,
+          });
+        }
+        expect(allocationCalls.map((call) => call.operation)).toContain("recordDns");
+
+        yield* provider.deprovision(key);
+        expect(dnsCalls.map((call) => call.operation)).toContain("deleteRecord");
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

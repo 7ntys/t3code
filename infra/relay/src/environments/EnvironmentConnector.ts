@@ -406,19 +406,27 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const loadLinkAndAllocation = (input: {
+    readonly userId: string;
+    readonly environmentId: string;
+  }) =>
+    links.getForUserWithAllocation
+      ? links.getForUserWithAllocation(input)
+      : Effect.all(
+          {
+            link: links.getForUser(input),
+            allocation: allocations.get(input),
+          },
+          { concurrency: 2 },
+        );
+
   return EnvironmentConnector.of({
     status: Effect.fn("relay.environment_connector.status")(function* (input) {
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,
         "relay.operation": "status",
       });
-      const { link, allocation } = yield* Effect.all(
-        {
-          link: links.getForUser(input),
-          allocation: allocations.get(input),
-        },
-        { concurrency: 2 },
-      );
+      const { link, allocation } = yield* loadLinkAndAllocation(input);
       if (!link) {
         return yield* new EnvironmentConnectNotAuthorized({
           environmentId: input.environmentId,
@@ -575,13 +583,7 @@ const make = Effect.gen(function* () {
           reason: "client_proof_key_thumbprint_missing",
         });
       }
-      const { link, allocation } = yield* Effect.all(
-        {
-          link: links.getForUser(input),
-          allocation: allocations.get(input),
-        },
-        { concurrency: 2 },
-      );
+      const { link, allocation } = yield* loadLinkAndAllocation(input);
       if (!link) {
         return yield* new EnvironmentConnectNotAuthorized({
           environmentId: input.environmentId,

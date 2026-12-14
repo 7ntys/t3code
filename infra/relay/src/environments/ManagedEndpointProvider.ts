@@ -14,6 +14,7 @@ import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type {
@@ -1383,67 +1384,6 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const configured = yield* allocations
-        .withClaimedTunnel(
-          {
-            userId: input.userId,
-            environmentId: input.environmentId,
-            tunnelId: tunnel.id,
-            generation: tunnelGeneration,
-          },
-          tunnels
-            .putConfiguration(tunnel.id, {
-              ingress: [
-                {
-                  hostname,
-                  service: formatOriginService(input.origin),
-                },
-                { service: "http_status:404" },
-              ],
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ManagedEndpointProvisioningFailed({
-                    userId: input.userId,
-                    environmentId: input.environmentId,
-                    stage: "configure-tunnel",
-                    hostname,
-                    tunnelName,
-                    tunnelId: tunnel.id,
-                    cause,
-                  }),
-              ),
-            ),
-        )
-        .pipe(
-          Effect.catchTags({
-            ManagedEndpointAllocationPersistenceError: (cause) =>
-              Effect.fail(
-                new ManagedEndpointProvisioningFailed({
-                  userId: input.userId,
-                  environmentId: input.environmentId,
-                  stage: "configure-tunnel",
-                  hostname,
-                  tunnelName,
-                  tunnelId: tunnel.id,
-                  cause,
-                }),
-              ),
-          }),
-        );
-      if (Option.isNone(configured)) {
-        return yield* new ManagedEndpointProvisioningFailed({
-          userId: input.userId,
-          environmentId: input.environmentId,
-          stage: "configure-tunnel",
-          reason: "claim-lost",
-          hostname,
-          tunnelName,
-          tunnelId: tunnel.id,
-        });
-      }
-
       const dnsRecord = {
         type: "CNAME",
         name: hostname,
@@ -1452,7 +1392,7 @@ const make = Effect.gen(function* () {
         proxied: true,
       } as const;
 
-      const recordedDns = yield* allocations
+      const provisionedTunnel = yield* allocations
         .withClaimedTunnel(
           {
             userId: input.userId,
@@ -1461,27 +1401,79 @@ const make = Effect.gen(function* () {
             generation: tunnelGeneration,
           },
           Effect.gen(function* () {
-            const dnsRecordId = yield* ensureDnsRecord(
-              hostname,
-              allocation.dnsRecordId,
-              dnsRecord,
-            ).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ManagedEndpointProvisioningFailed({
-                    userId: input.userId,
-                    environmentId: input.environmentId,
-                    stage: "ensure-dns-record",
-                    hostname,
-                    tunnelName,
-                    tunnelId: tunnel.id,
-                    ...(allocation.dnsRecordId === null
-                      ? {}
-                      : { dnsRecordId: allocation.dnsRecordId }),
-                    cause,
-                  }),
-              ),
+            // Collect per-branch results so a putConfiguration/getToken failure does not roll back
+            // checkpointing a newly created DNS record (leaving it orphaned on subsequent unlink).
+            const { configuredResult, dnsResult, tokenResult } = yield* Effect.all(
+              {
+                configuredResult: tunnels
+                  .putConfiguration(tunnel.id, {
+                    ingress: [
+                      {
+                        hostname,
+                        service: formatOriginService(input.origin),
+                      },
+                      { service: "http_status:404" },
+                    ],
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ManagedEndpointProvisioningFailed({
+                          userId: input.userId,
+                          environmentId: input.environmentId,
+                          stage: "configure-tunnel",
+                          hostname,
+                          tunnelName,
+                          tunnelId: tunnel.id,
+                          cause,
+                        }),
+                    ),
+                    Effect.result,
+                  ),
+                dnsResult: ensureDnsRecord(hostname, allocation.dnsRecordId, dnsRecord).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ManagedEndpointProvisioningFailed({
+                        userId: input.userId,
+                        environmentId: input.environmentId,
+                        stage: "ensure-dns-record",
+                        hostname,
+                        tunnelName,
+                        tunnelId: tunnel.id,
+                        ...(allocation.dnsRecordId === null
+                          ? {}
+                          : { dnsRecordId: allocation.dnsRecordId }),
+                        cause,
+                      }),
+                  ),
+                  Effect.result,
+                ),
+                tokenResult: tunnels.getToken(tunnel.id).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ManagedEndpointProvisioningFailed({
+                        userId: input.userId,
+                        environmentId: input.environmentId,
+                        stage: "get-tunnel-token",
+                        hostname,
+                        tunnelName,
+                        tunnelId: tunnel.id,
+                        cause,
+                      }),
+                  ),
+                  Effect.result,
+                ),
+              },
+              { concurrency: 3 },
             );
+            if (Result.isFailure(dnsResult)) {
+              return {
+                configuredResult,
+                dnsResult: Result.fail(dnsResult.failure),
+                tokenResult,
+              };
+            }
+            const dnsRecordId = dnsResult.success;
             const dnsGeneration = yield* allocations
               .recordDns({
                 userId: input.userId,
@@ -1517,7 +1509,11 @@ const make = Effect.gen(function* () {
                 dnsRecordId,
               });
             }
-            return { dnsRecordId, dnsGeneration };
+            return {
+              configuredResult,
+              dnsResult: Result.succeed({ dnsRecordId, dnsGeneration }),
+              tokenResult,
+            } as const;
           }),
         )
         .pipe(
@@ -1527,7 +1523,7 @@ const make = Effect.gen(function* () {
                 new ManagedEndpointProvisioningFailed({
                   userId: input.userId,
                   environmentId: input.environmentId,
-                  stage: "record-dns",
+                  stage: "configure-tunnel",
                   hostname,
                   tunnelName,
                   tunnelId: tunnel.id,
@@ -1536,34 +1532,37 @@ const make = Effect.gen(function* () {
               ),
           }),
         );
-      if (Option.isNone(recordedDns)) {
+      if (Option.isNone(provisionedTunnel)) {
         return yield* new ManagedEndpointProvisioningFailed({
           userId: input.userId,
           environmentId: input.environmentId,
-          stage: "record-dns",
+          stage: "configure-tunnel",
           reason: "claim-lost",
           hostname,
           tunnelName,
           tunnelId: tunnel.id,
         });
       }
-      const { dnsRecordId, dnsGeneration } = recordedDns.value;
-
-      const connectorToken = yield* tunnels.getToken(tunnel.id).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ManagedEndpointProvisioningFailed({
-              userId: input.userId,
-              environmentId: input.environmentId,
-              stage: "get-tunnel-token",
-              hostname,
-              tunnelName,
-              tunnelId: tunnel.id,
-              dnsRecordId,
-              cause,
-            }),
-        ),
-      );
+      if (Result.isFailure(provisionedTunnel.value.configuredResult)) {
+        return yield* provisionedTunnel.value.configuredResult.failure;
+      }
+      if (Result.isFailure(provisionedTunnel.value.dnsResult)) {
+        return yield* provisionedTunnel.value.dnsResult.failure;
+      }
+      const { dnsRecordId, dnsGeneration } = provisionedTunnel.value.dnsResult.success;
+      if (Result.isFailure(provisionedTunnel.value.tokenResult)) {
+        return yield* new ManagedEndpointProvisioningFailed({
+          userId: input.userId,
+          environmentId: input.environmentId,
+          stage: "get-tunnel-token",
+          hostname,
+          tunnelName,
+          tunnelId: tunnel.id,
+          dnsRecordId,
+          cause: provisionedTunnel.value.tokenResult.failure.cause,
+        });
+      }
+      const connectorToken = provisionedTunnel.value.tokenResult.success;
       const ready = yield* allocations
         .markReady({
           userId: input.userId,
