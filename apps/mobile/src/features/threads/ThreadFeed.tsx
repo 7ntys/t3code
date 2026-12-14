@@ -2288,6 +2288,21 @@ function renderFeedEntry(
     );
   }
 
+  if (entry.type === "working-timer") {
+    return (
+      <View
+        className="justify-center px-1"
+        style={{ minHeight: props.workRowSizing.estimatedRowHeight }}
+      >
+        <RunFoldWorking
+          environmentId={props.environmentId}
+          startedAt={entry.createdAt}
+          rowSizing={props.workRowSizing}
+        />
+      </View>
+    );
+  }
+
   if (entry.type === "thinking") {
     return (
       <ThreadThinkingRow
@@ -4873,6 +4888,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       case "work-toggle":
         return entry.thought ? undefined : WORK_GROUP_TOGGLE_HEIGHT;
       case "thinking":
+      case "working-timer":
         return WORK_GROUP_TOGGLE_HEIGHT;
       case "activity-group":
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
